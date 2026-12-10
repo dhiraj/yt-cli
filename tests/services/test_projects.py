@@ -1149,11 +1149,11 @@ class TestGetCustomFieldDetailsBundleRead:
         return [call.args[1] for call in mock_request.call_args_list]
 
     @staticmethod
-    def _client_like_request(mock_request, detail_result):
+    def _client_like_request():
         """A `_make_request` double that behaves like the real client on a 404 bundle.
 
         The real client raises `NotFoundError` on a 404 (after logging the
-        failed call at ERROR); any other endpoint answers the detail result.
+        failed call at ERROR); any other endpoint answers a bare response.
         """
         from youtrack_cli.exceptions import NotFoundError
 
@@ -1172,7 +1172,7 @@ class TestGetCustomFieldDetailsBundleRead:
             patch.object(project_service, "_make_request", new_callable=AsyncMock) as mock_request,
             patch.object(project_service, "_handle_response", new_callable=AsyncMock) as mock_handle,
         ):
-            mock_request.side_effect = self._client_like_request(mock_request, detail)
+            mock_request.side_effect = self._client_like_request()
             mock_handle.return_value = {"status": "success", "data": detail}
 
             result = await project_service.get_custom_field_details("PIC", "563-1", include_bundle=True)
@@ -1197,7 +1197,7 @@ class TestGetCustomFieldDetailsBundleRead:
             patch.object(project_service, "_make_request", new_callable=AsyncMock) as mock_request,
             patch.object(project_service, "_handle_response", new_callable=AsyncMock) as mock_handle,
         ):
-            mock_request.side_effect = self._client_like_request(mock_request, detail)
+            mock_request.side_effect = self._client_like_request()
             mock_handle.return_value = {"status": "success", "data": detail}
 
             result = await project_service.get_custom_field_details("PIC", "180-7", include_bundle=True)
