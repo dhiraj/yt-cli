@@ -987,7 +987,7 @@ class TestCustomFieldSelectors:
 
     @staticmethod
     async def _selector_used_by_the_bundle_read(project_service):
-        """The selector the *bundle* read sends -- the read that supplies the value ids."""
+        """The selector sent when a bundle is asked for -- the read that supplies the value ids."""
         with (
             patch.object(project_service, "_make_request", new_callable=AsyncMock) as mock_request,
             patch.object(project_service, "_handle_response", new_callable=AsyncMock) as mock_handle,
@@ -995,8 +995,7 @@ class TestCustomFieldSelectors:
             mock_request.return_value = MagicMock(spec=httpx.Response)
             mock_handle.return_value = {"status": "success", "data": {"id": "180-26"}}
             await project_service.get_custom_field_details("TEST", "180-26", include_bundle=True)
-        bundle_call = next(call for call in mock_request.call_args_list if call.args[1].endswith("/bundle"))
-        return bundle_call.kwargs["params"]["fields"]
+        return mock_request.call_args.kwargs["params"]["fields"]
 
     @pytest.mark.asyncio
     async def test_the_detail_read_asks_for_the_field_types_multiplicity(self, project_service):
@@ -1021,6 +1020,7 @@ class TestCustomFieldSelectors:
         refused and concludes the value is wrong.
         """
         selector = await self._selector_used_by_the_bundle_read(project_service)
+        assert "bundle(" in selector, f"the read must ask for the bundle itself: {selector!r}"
         assert "values(id" in selector, f"the bundle read must ask for the ids: {selector!r}"
 
     @pytest.mark.asyncio
@@ -1129,6 +1129,100 @@ class TestCustomFieldSelectors:
             mock_handle.return_value = {"status": "success", "data": []}
             await project_service.get_project_custom_fields("TEST", fields=fields)
         return mock_request.call_args.kwargs["params"]["fields"]
+
+
+class TestGetCustomFieldDetailsBundleRead:
+    """`get_custom_field_details(include_bundle=True)` must not probe a bundle endpoint.
+
+    PIC-447: `yt issues create` printed ERROR lines for
+    `GET .../admin/projects/<id>/customFields/<field>/bundle` answering 404.
+    The fields in the report (a string and an integer field) have no bundle at
+    all, so the probe 404s by construction -- and the HTTP client logs every
+    >=400 response at ERROR before the service swallows the miss. The bundle
+    belongs in the detail read's own selector: the server answers a
+    `bundle(...)` clause with the bundle where one exists and simply omits it
+    where none does, so neither kind of field costs a doomed request.
+    """
+
+    @staticmethod
+    def _requested_endpoints(mock_request):
+        return [call.args[1] for call in mock_request.call_args_list]
+
+    @staticmethod
+    def _client_like_request(mock_request, detail_result):
+        """A `_make_request` double that behaves like the real client on a 404 bundle.
+
+        The real client raises `NotFoundError` on a 404 (after logging the
+        failed call at ERROR); any other endpoint answers the detail result.
+        """
+        from youtrack_cli.exceptions import NotFoundError
+
+        async def _request(method, endpoint, **kwargs):
+            if endpoint.endswith("/bundle"):
+                raise NotFoundError("Resource", "bundle")
+            return MagicMock(spec=httpx.Response)
+
+        return _request
+
+    @pytest.mark.asyncio
+    async def test_a_field_without_a_bundle_is_not_probed_for_one(self, project_service):
+        """A simple (string/integer) field: no bundle endpoint, no 404, no ERROR line."""
+        detail = {"id": "563-1", "$type": "SimpleProjectCustomField"}
+        with (
+            patch.object(project_service, "_make_request", new_callable=AsyncMock) as mock_request,
+            patch.object(project_service, "_handle_response", new_callable=AsyncMock) as mock_handle,
+        ):
+            mock_request.side_effect = self._client_like_request(mock_request, detail)
+            mock_handle.return_value = {"status": "success", "data": detail}
+
+            result = await project_service.get_custom_field_details("PIC", "563-1", include_bundle=True)
+
+        assert result["status"] == "success"
+        assert "bundle" not in result["data"]
+        endpoints = self._requested_endpoints(mock_request)
+        assert not any(endpoint.endswith("/bundle") for endpoint in endpoints), endpoints
+        assert endpoints == ["admin/projects/PIC/customFields/563-1"]
+        selector = mock_request.call_args.kwargs["params"]["fields"]
+        assert "bundle(" in selector, f"the bundle must be asked of the detail read: {selector!r}"
+
+    @pytest.mark.asyncio
+    async def test_a_bundle_backed_field_still_returns_its_bundle_in_the_one_read(self, project_service):
+        """An enum field: the bundle arrives inside the detail response, value ids included."""
+        detail = {
+            "id": "180-7",
+            "$type": "EnumProjectCustomField",
+            "bundle": {"values": [{"$type": "EnumBundleElement", "id": "157-0", "name": "Normal"}]},
+        }
+        with (
+            patch.object(project_service, "_make_request", new_callable=AsyncMock) as mock_request,
+            patch.object(project_service, "_handle_response", new_callable=AsyncMock) as mock_handle,
+        ):
+            mock_request.side_effect = self._client_like_request(mock_request, detail)
+            mock_handle.return_value = {"status": "success", "data": detail}
+
+            result = await project_service.get_custom_field_details("PIC", "180-7", include_bundle=True)
+
+        assert result["status"] == "success"
+        assert result["data"]["bundle"]["values"] == [{"$type": "EnumBundleElement", "id": "157-0", "name": "Normal"}]
+        assert self._requested_endpoints(mock_request) == ["admin/projects/PIC/customFields/180-7"]
+        selector = mock_request.call_args.kwargs["params"]["fields"]
+        assert "values(id" in selector, f"the bundle read must ask for the ids: {selector!r}"
+
+    @pytest.mark.asyncio
+    async def test_include_bundle_false_asks_for_no_bundle(self, project_service):
+        """`include_bundle=False` keeps the lean detail read: one request, no bundle clause."""
+        with (
+            patch.object(project_service, "_make_request", new_callable=AsyncMock) as mock_request,
+            patch.object(project_service, "_handle_response", new_callable=AsyncMock) as mock_handle,
+        ):
+            mock_request.return_value = MagicMock(spec=httpx.Response)
+            mock_handle.return_value = {"status": "success", "data": {"id": "180-7"}}
+
+            await project_service.get_custom_field_details("PIC", "180-7", include_bundle=False)
+
+        assert mock_request.call_count == 1
+        selector = mock_request.call_args.kwargs["params"]["fields"]
+        assert "bundle(" not in selector, f"no bundle was asked for: {selector!r}"
 
 
 class TestIsMultiValue:
