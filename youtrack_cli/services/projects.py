@@ -541,36 +541,26 @@ class ProjectService(BaseService):
             # is where multiplicity lives, `id` spells it as an arity suffix, and neither
             # is returned unless the selector names it. A payload's value shape cannot
             # be built without them, and a selector that omits one is a silent refusal.
+            # The bundle is asked of this same read, not probed afterwards at
+            # `.../customFields/<id>/bundle`: only bundle-backed kinds answer
+            # there, so the probe 404s for every simple/text/etc. field -- and
+            # the client logs that expected 404 at ERROR, on paths (issue
+            # create) the user never asked to read a bundle at all (PIC-447).
+            # A `bundle(...)` clause here answers with the bundle where one
+            # exists and omits it where none does, so no field costs a doomed
+            # request and no genuine failure is hidden.
+            fields_selector = (
+                "id,name,fieldType,localizedName,isPublic,ordinal,field(fieldType(id,name,isMultiValue),name)"
+            )
+            if include_bundle:
+                fields_selector += ",bundle(id,values(id,name,description,$type))"
+
             field_response = await self._make_request(
                 "GET",
                 f"admin/projects/{project_id}/customFields/{field_id}",
-                params={
-                    "fields": (
-                        "id,name,fieldType,localizedName,isPublic,ordinal,field(fieldType(id,name,isMultiValue),name)"
-                    )
-                },
+                params={"fields": fields_selector},
             )
-            field_result = await self._handle_response(field_response)
-
-            if field_result["status"] != "success" or not include_bundle:
-                return field_result
-
-            # Try to get bundle information if available
-            try:
-                bundle_response = await self._make_request(
-                    "GET",
-                    f"admin/projects/{project_id}/customFields/{field_id}/bundle",
-                    params={"fields": "id,values(id,name,description,$type)"},
-                )
-                bundle_result = await self._handle_response(bundle_response)
-
-                if bundle_result["status"] == "success":
-                    field_result["data"]["bundle"] = bundle_result["data"]
-            except Exception:
-                # Bundle might not exist for all field types, that's ok
-                pass
-
-            return field_result
+            return await self._handle_response(field_response)
 
         except ValueError as e:
             return self._create_error_response(str(e))
