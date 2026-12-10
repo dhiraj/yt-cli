@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runtime warning and the now-unused `tomli` fallback are gone (#793)
 
 ### Fixed
+- 🐛 `yt issues create` no longer prints ERROR lines for fields that have no bundle. Reading a
+  field's bundle probed `.../customFields/<id>/bundle` for every field kind, and only
+  bundle-backed kinds (enum, state, user, version, build, owned) answer there — a simple or
+  text field 404s by construction, and the client logs that expected 404 at ERROR before the
+  miss is swallowed. The bundle is now asked of the field-detail read itself
+  (`bundle(id,values(...))` in its selector) and simply omitted by the server where none
+  exists, so a clean create prints no ERROR line and a genuine failure still does (PIC-447)
 - 🐛 The pre-flight check on `--priority` and `--type` now runs against the field the caller
   named, instead of against a guess at one. The project API answers with a field's name nested
   under `field.name` and with no top-level `name` at all, so a lookup on the flat name found
